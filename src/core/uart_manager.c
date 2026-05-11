@@ -78,7 +78,7 @@ TransportStatus_t UartManager_Init(UartManager_t *mgr,
     if ((mgr == NULL) || (cfg == NULL)) {
         return TRANSPORT_ERR_NULL;
     }
-    if ((cfg->driver == NULL) || (cfg->parser == NULL) || (cfg->packer == NULL) ||
+    if ((cfg->driver == NULL) || (cfg->protocol == NULL) ||
         (cfg->rxBuf == NULL) || (cfg->txSlots == NULL)) {
         return TRANSPORT_ERR_NULL;
     }
@@ -89,8 +89,7 @@ TransportStatus_t UartManager_Init(UartManager_t *mgr,
     memset(mgr, 0, sizeof(*mgr));
 
     mgr->driver      = cfg->driver;
-    mgr->parser      = cfg->parser;
-    mgr->packer      = cfg->packer;
+    mgr->protocol    = cfg->protocol;
     mgr->rxBuf       = cfg->rxBuf;
     mgr->txSlots     = cfg->txSlots;
     mgr->rxBufSize   = cfg->rxBufSize;
@@ -104,11 +103,11 @@ TransportStatus_t UartManager_Init(UartManager_t *mgr,
     }
 
     /* Wire callbacks before starting hardware reception. */
-    if (mgr->parser->setOnDoneCallback != NULL) {
-        mgr->parser->setOnDoneCallback(mgr->parser, UartManager_OnParserDone, mgr);
+    if (mgr->protocol->setOnParseDoneCallback != NULL) {
+        mgr->protocol->setOnParseDoneCallback(mgr->protocol, UartManager_OnParserDone, mgr);
     }
-    if (mgr->packer->setOnDoneCallback != NULL) {
-        mgr->packer->setOnDoneCallback(mgr->packer, UartManager_OnPackerDone, mgr);
+    if (mgr->protocol->setOnPackDoneCallback != NULL) {
+        mgr->protocol->setOnPackDoneCallback(mgr->protocol, UartManager_OnPackerDone, mgr);
     }
     if (mgr->driver->registerRxCallback != NULL) {
         mgr->driver->registerRxCallback(mgr->driver, UartManager_OnDriverRxByte, mgr);
@@ -149,7 +148,7 @@ TransportStatus_t UartManager_Send(UartManager_t *mgr,
     if (mgr == NULL) {
         return TRANSPORT_ERR_NULL;
     }
-    if (!mgr->initialised || (mgr->packer == NULL) || (mgr->packer->pack == NULL)) {
+    if (!mgr->initialised || (mgr->protocol == NULL) || (mgr->protocol->pack == NULL)) {
         return TRANSPORT_ERR_INIT;
     }
     if ((data == NULL) && (len > 0U)) {
@@ -157,7 +156,7 @@ TransportStatus_t UartManager_Send(UartManager_t *mgr,
     }
 
     uint32_t beforeFull = mgr->errorStats.txQueueFullCount;
-    mgr->packer->pack(mgr->packer, cmd, data, len);
+    mgr->protocol->pack(mgr->protocol, cmd, data, len);
 
     return (mgr->errorStats.txQueueFullCount == beforeFull) ? TRANSPORT_OK : TRANSPORT_ERR_FULL;
 }
@@ -174,14 +173,14 @@ void UartManager_RegisterRxHandler(UartManager_t *mgr,
 
 void UartManager_RxProcess(UartManager_t *mgr)
 {
-    if ((mgr == NULL) || (!mgr->initialised) || (mgr->parser == NULL) ||
-        (mgr->parser->feedByte == NULL)) {
+    if ((mgr == NULL) || (!mgr->initialised) || (mgr->protocol == NULL) ||
+        (mgr->protocol->feedByte == NULL)) {
         return;
     }
 
     uint8_t byte;
     while (CircularByteQueue_Pop(&mgr->rxQueue, &byte) == TRANSPORT_OK) {
-        mgr->parser->feedByte(mgr->parser, byte);
+        mgr->protocol->feedByte(mgr->protocol, byte);
     }
 }
 

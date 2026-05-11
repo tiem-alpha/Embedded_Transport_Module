@@ -1,20 +1,21 @@
-﻿/**
- * @file    custom_proto_parser.c
- * @brief   CustomProtocol parser implementation (FSM + incremental CRC).
+/**
+ * @file    custom_protocol.c
+ * @brief   CustomProtocol implementation combining parser and packer.
  *
- * Frame format:
- *   START(0xAC) | LENGTH(2B, big-endian) | CMD(1B) | DATA(NB) | CRC16(2B, big-endian) | EOF(0xBB)
- *   LENGTH = 1 + N  (CMD byte + N data bytes)
- *   CRC covers CMD + DATA bytes.
+ * Builds and parses frames:
+ *   [0xAC] [LEN_H LEN_L] [CMD] [DATA...] [CRC_H CRC_L] [0xBB]
  *
- * @see     custom_proto_parser.h
+ * CRC-16/MCRF4XX is computed over CMD + DATA.
+ *
+ * @see     custom_protocol.h
  * @author Nguyen Tiem
  * @version 2.0
- * @date    2026-05-10
+ * @date    2026-05-11
  */
 
-#include "protocol/custom/custom_proto_parser.h"
+#include "protocol/custom/custom_protocol.h"
 #include "utils/crc16.h"
+#include <string.h>
 
 /* ─────────────────────────────────────────────────────────────────────────── */
 /*  Protocol constants                                                       */
@@ -31,7 +32,7 @@
 /**
  * @brief Reset the FSM to WAIT_START and clear transient state.
  */
-static void Parser_Reset(CustomProtoParser_t *p)
+static void Parser_Reset(CustomProtocol_t *p)
 {
     p->state       = PARSER_STATE_WAIT_START;
     p->expectedLen = 0U;
@@ -45,19 +46,19 @@ static void Parser_Reset(CustomProtoParser_t *p)
 /**
  * @brief Deliver the parsed frame through the registered callback.
  */
-static void Parser_NotifyDone(CustomProtoParser_t *p)
+static void Parser_NotifyDone(CustomProtocol_t *p)
 {
-    if (p->onDone != NULL) {
+    if (p->onParseDone != NULL) {
         ParsedFrame_t frame;
         frame.command = p->command;
         frame.data    = p->buf;
         frame.dataLen = p->dataLen;
-        p->onDone(&frame, p->onDoneCtx);
+        p->onParseDone(&frame, p->onParseDoneCtx);
     }
 }
 
 /* ─────────────────────────────────────────────────────────────────────────── */
-/*  IPacketParser vtable implementations                                     */
+/*  IProtocol vtable implementations                                         */
 /* ─────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -75,9 +76,9 @@ static void Parser_NotifyDone(CustomProtoParser_t *p)
  *   WAIT_EOF       → 0xBB    → WAIT_START      (success, notify)
  *                  → other   → WAIT_START      (error)
  */
-static void CustomProtoParser_FeedByte(IPacketParser_t *self, uint8_t byte)
+static void CustomProtocol_FeedByte(IProtocol_t *self, uint8_t byte)
 {
-    CustomProtoParser_t *p = (CustomProtoParser_t *)self;
+    CustomProtocol_t *p = (CustomProtocol_t *)self;
     if (p == NULL) {
         return;
     }
@@ -168,23 +169,99 @@ static void CustomProtoParser_FeedByte(IPacketParser_t *self, uint8_t byte)
 /**
  * @brief Reset the parser to initial state.
  */
-static void CustomProtoParser_Reset(IPacketParser_t *self)
+static void CustomProtocol_Reset(IProtocol_t *self)
 {
     if (self != NULL) {
-        Parser_Reset((CustomProtoParser_t *)self);
+        Parser_Reset((CustomProtocol_t *)self);
     }
 }
 
 /**
- * @brief Register "frame complete" callback.
+ * @brief Build the frame and invoke the completion callback.
+ *
+ * Frame layout:
+ *   Byte 0       : START  (0xAC)
+ *   Byte 1-2     : LENGTH (big-endian, = 1 + len)
+ *   Byte 3       : CMD
+ *   Byte 4..3+len: DATA
+ *   Byte 4+len   : CRC16 high
+ *   Byte 5+len   : CRC16 low
+ *   Byte 6+len   : EOF    (0xBB)
  */
-static void CustomProtoParser_SetOnDoneCallback(IPacketParser_t *self,
-                                                 ParseDoneCb_t cb, void *ctx)
+static void CustomProtocol_Pack(IProtocol_t *self,
+                                 uint8_t cmd,
+                                 const uint8_t *data, uint16_t len)
 {
-    CustomProtoParser_t *p = (CustomProtoParser_t *)self;
+    CustomProtocol_t *p = (CustomProtocol_t *)self;
+    if (p == NULL) {
+        return;
+    }
+    if ((data == NULL) && (len > 0U)) {
+        return;
+    }
+    if (len > TRANSPORT_MAX_PAYLOAD_SIZE) {
+        return;
+    }
+
+    uint16_t idx = 0U;
+
+    /* START */
+    p->frameBuf[idx++] = CUSTOM_PROTO_START_BYTE;
+
+    /* LENGTH = 1 (CMD) + len (DATA) */
+    uint16_t length = 1U + len;
+    p->frameBuf[idx++] = (uint8_t)(length >> 8U);
+    p->frameBuf[idx++] = (uint8_t)(length & 0xFFU);
+
+    /* CMD */
+    p->frameBuf[idx++] = cmd;
+
+    /* DATA */
+    if (len > 0U) {
+        memcpy(&p->frameBuf[idx], data, len);
+        idx += len;
+    }
+
+    /* CRC16 over CMD + DATA */
+    uint16_t crc = CRC16_Calc(&p->frameBuf[3], length);   /* buf[3] = CMD */
+    p->frameBuf[idx++] = (uint8_t)(crc >> 8U);
+    p->frameBuf[idx++] = (uint8_t)(crc & 0xFFU);
+
+    /* EOF */
+    p->frameBuf[idx++] = CUSTOM_PROTO_EOF_BYTE;
+
+    /* Deliver via callback */
+    if (p->onPackDone != NULL) {
+        RawFrame_t frame;
+        frame.buf = p->frameBuf;
+        frame.len = idx;
+        p->onPackDone(&frame, p->onPackDoneCtx);
+    }
+}
+
+/**
+ * @brief Register the "parse complete" callback.
+ */
+static void CustomProtocol_SetOnParseDoneCallback(IProtocol_t *self,
+                                                   ParseDoneCb_t cb, void *ctx)
+{
+    CustomProtocol_t *p = (CustomProtocol_t *)self;
     if (p != NULL) {
-        p->onDone    = cb;
-        p->onDoneCtx = ctx;
+        p->onParseDone    = cb;
+        p->onParseDoneCtx = ctx;
+    }
+}
+
+/**
+ * @brief Register the "pack complete" callback.
+ */
+static void CustomProtocol_SetOnPackDoneCallback(IProtocol_t *self,
+                                                  PackDoneCb_t cb, void *ctx)
+{
+    CustomProtocol_t *p = (CustomProtocol_t *)self;
+    if (p != NULL) {
+        p->onPackDone    = cb;
+        p->onPackDoneCtx = ctx;
     }
 }
 
@@ -192,23 +269,28 @@ static void CustomProtoParser_SetOnDoneCallback(IPacketParser_t *self,
 /*  Public init                                                              */
 /* ─────────────────────────────────────────────────────────────────────────── */
 
-void CustomProtoParser_Init(CustomProtoParser_t *p)
+void CustomProtocol_Init(CustomProtocol_t *p)
 {
     if (p == NULL) {
         return;
     }
 
     /* Populate the vtable */
-    p->base.feedByte          = CustomProtoParser_FeedByte;
-    p->base.reset             = CustomProtoParser_Reset;
-    p->base.setOnDoneCallback = CustomProtoParser_SetOnDoneCallback;
+    p->base.feedByte                = CustomProtocol_FeedByte;
+    p->base.reset                   = CustomProtocol_Reset;
+    p->base.pack                    = CustomProtocol_Pack;
+    p->base.setOnParseDoneCallback  = CustomProtocol_SetOnParseDoneCallback;
+    p->base.setOnPackDoneCallback   = CustomProtocol_SetOnPackDoneCallback;
 
     /* Zero counters and reset FSM */
     p->crcErrorCount = 0U;
     p->eofErrorCount = 0U;
     p->resetCount    = 0U;
-    p->onDone        = NULL;
-    p->onDoneCtx     = NULL;
+    p->onParseDone    = NULL;
+    p->onParseDoneCtx = NULL;
+    p->onPackDone     = NULL;
+    p->onPackDoneCtx  = NULL;
 
     Parser_Reset(p);
+    memset(p->frameBuf, 0, sizeof(p->frameBuf));
 }

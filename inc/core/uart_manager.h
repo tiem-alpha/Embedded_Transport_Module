@@ -32,8 +32,7 @@ extern "C" {
 
 #include "core/transport_types.h"
 #include "interface/i_uart_driver.h"
-#include "interface/i_packet_parser.h"
-#include "interface/i_packet_packer.h"
+#include "interface/i_protocol.h"
 #include "utils/circular_queue.h"
 
 /* ─────────────────────────────────────────────────────────────────────────── */
@@ -48,8 +47,7 @@ extern "C" {
  */
 typedef struct {
     IUartDriver_t      *driver;      /**< Concrete UART driver (injected)    */
-    IPacketParser_t    *parser;      /**< Concrete packet parser (injected)  */
-    IPacketPacker_t    *packer;      /**< Concrete packet packer (injected)  */
+    IProtocol_t        *protocol;    /**< Concrete protocol (injected)       */
     UartHwConfig_t      hwConfig;    /**< Hardware parameters for the driver */
     uint8_t            *rxBuf;       /**< Caller-owned RxQueue byte buffer   */
     uint16_t            rxBufSize;   /**< RxQueue capacity in bytes          */
@@ -76,8 +74,7 @@ typedef struct {
     /* Injected dependencies */
     IUartDriver_t      *driver;      /**< Hardware driver                    */
     IPacketParser_t    *parser;      /**< Protocol parser                    */
-    IPacketPacker_t    *packer;      /**< Protocol packer                    */
-
+    IProtocol_t        *protocol;    /**< Protocol (parser + packer)
     /* Queues */
     CircularByteQueue_t  rxQueue;    /**< ISR → RxTask byte queue            */
     CircularFrameQueue_t txQueue;    /**< Application → TxTask frame queue   */

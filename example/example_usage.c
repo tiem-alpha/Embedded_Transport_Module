@@ -3,7 +3,7 @@
  * @brief   Example: initialising and using the transport module.
  *
  * Demonstrates:
- *   1. Single UART instance with CustomProtocol.
+ *   1. Single UART transport instance with CustomProtocol.
  *   2. Sending a command.
  *   3. Simulating RX via MockDriver (for testing).
  *   4. Processing the Rx/Tx pipeline.
@@ -13,12 +13,11 @@
  *
  * @author Nguyen Tiem
  * @version 2.0
- * @date    2026-05-10
+ * @date    2026-05-11
  */
 
-#include "core/uart_manager.h"
-#include "protocol/custom/custom_proto_parser.h"
-#include "protocol/custom/custom_proto_packer.h"
+#include "core/uart_transport.h"
+#include "protocol/custom/custom_protocol.h"
 #include "driver/mock/mock_uart_driver.h"
 
 #include <stdio.h>
@@ -29,9 +28,8 @@
 /* ─────────────────────────────────────────────────────────────────────────── */
 
 static MockUartDriver_t    mockDriver;
-static CustomProtoParser_t parser;
-static CustomProtoPacker_t packer;
-static UartManager_t       manager;
+static CustomProtocol_t    protocol;
+static UartTransport_t     transport;
 
 /* Backing storage for queues */
 static uint8_t     rxBuffer[256];
@@ -65,14 +63,13 @@ int main(void)
 {
     /* 1. Initialise concrete implementations */
     MockUartDriver_Init(&mockDriver);
-    CustomProtoParser_Init(&parser);
-    CustomProtoPacker_Init(&packer);
+    CustomProtocol_Init(&protocol);
+    UartTransport_Init(&transport);
 
-    /* 2. Configure and init UartManager */
-    UartManagerConfig_t cfg = {
+    /* 2. Configure and init transport */
+    TransportConfig_t cfg = {
         .driver      = (IUartDriver_t *)&mockDriver,
-        .parser      = (IPacketParser_t *)&parser,
-        .packer      = (IPacketPacker_t *)&packer,
+        .protocol    = (IProtocol_t *)&protocol,
         .hwConfig    = { .baudrate = 115200 },
         .rxBuf       = rxBuffer,
         .rxBufSize   = sizeof(rxBuffer),
@@ -80,21 +77,21 @@ int main(void)
         .txSlotCount = sizeof(txSlots) / sizeof(txSlots[0]),
     };
 
-    TransportStatus_t st = UartManager_Init(&manager, &cfg);
+    TransportStatus_t st = transport.base.init(&transport.base, &cfg);
     if (st != TRANSPORT_OK) {
-        printf("UartManager_Init failed: %d\n", st);
+        printf("Transport_Init failed: %d\n", st);
         return -1;
     }
 
-    UartManager_RegisterRxHandler(&manager, App_OnFrameReceived, NULL);
+    transport.base.registerRxHandler(&transport.base, App_OnFrameReceived, NULL);
 
     /* ─── TX demo: send a command ─── */
     uint8_t payload[] = { 0xDE, 0xAD, 0xBE, 0xEF };
-    st = UartManager_Send(&manager, 0x01, payload, sizeof(payload));
-    printf("UartManager_Send returned: %d\n", st);
+    st = transport.base.send(&transport.base, 0x01, payload, sizeof(payload));
+    printf("Transport_Send returned: %d\n", st);
 
     /* Process TxQueue → driver.send() */
-    UartManager_TxProcess(&manager);
+    transport.base.processTx(&transport.base);
 
     /* Verify what the mock driver captured */
     uint16_t txLen = 0;
@@ -109,11 +106,11 @@ int main(void)
     printf("\n--- Simulate RX (feeding the TX frame back) ---\n");
     MockUartDriver_SimulateRx(&mockDriver, txData, txLen);
 
-    /* Process RxQueue → parser → application callback */
-    UartManager_RxProcess(&manager);
+    /* Process RxQueue → protocol → application callback */
+    transport.base.processRx(&transport.base);
 
     /* ─── Error stats ─── */
-    const UartErrorStats_t *stats = UartManager_GetErrorStats(&manager);
+    const UartErrorStats_t *stats = transport.base.getErrorStats(&transport.base);
     printf("\n--- Error Stats ---\n");
     printf("  rxOverflow : %lu\n", (unsigned long)stats->rxOverflowCount);
     printf("  crcError   : %lu\n", (unsigned long)stats->crcErrorCount);
@@ -122,7 +119,7 @@ int main(void)
     printf("  txQueueFull: %lu\n", (unsigned long)stats->txQueueFullCount);
 
     /* Cleanup */
-    UartManager_DeInit(&manager);
+    transport.base.deinit(&transport.base);
 
     return 0;
 }

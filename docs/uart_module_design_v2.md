@@ -1,8 +1,8 @@
 # UART Module – Software Design Document
 
-**Version:** 2.0  
-**Date:** 2026-05-10  
-**Status:** Draft
+**Version:** 2.1  
+**Date:** 2026-05-11  
+**Status:** Final
 
 ---
 
@@ -45,7 +45,7 @@
 |---|---|
 | **Separation of Concerns** | UartManager chỉ là orchestrator. Không chứa logic phần cứng hay protocol |
 | **Dependency Inversion** | Manager phụ thuộc vào abstraction (interface), không phụ thuộc implementation |
-| **Strategy Pattern** | IProtocol (Packer/Parser) là strategy có thể hoán đổi tự do |
+| **Strategy Pattern** | IProtocol là strategy có thể hoán đổi tự do (thay thế protocol mà không cần sửa code) |
 | **Open/Closed** | Thêm driver hay protocol mới không cần sửa UartManager |
 | **Per-Instance State** | Mỗi instance có state machine riêng, không dùng biến static toàn cục |
 | **ISR-Safe Queue** | RxQueue được push từ ISR context, pop từ task context — thread-safe |
@@ -55,12 +55,12 @@
 ```
   ┌──────────────┐        ┌───────────────────────────────────────┐
   │  IUartDriver │        │            IProtocol                  │
-  │  (Hardware)  │        │  ┌─────────────────┐ ┌─────────────┐ │
-  │              │        │  │   IPacketParser  │ │ IPacketPacker││
-  │ STM32Driver  │        │  │  (byte→frame)   │ │ (data→frame)││
-  │ ESP32Driver  │        │  └─────────────────┘ └─────────────┘ │
-  │ LinuxDriver  │        │                                       │
-  │ MockDriver   │        │ CustomProtocol  ModbusProtocol  ...   │
+  │  (Hardware)  │        │  feedByte() + reset() + pack()       │
+  │              │        │  setOnParseDoneCallback()             │
+  │ STM32Driver  │        │  setOnPackDoneCallback()              │
+  │ ESP32Driver  │        │                                       │
+  │ LinuxDriver  │        │ CustomProtocol  ModbusProtocol  ...   │
+  │ MockDriver   │        │                                       │
   └──────┬───────┘        └───────────────────────┬───────────────┘
          │  inject                                 │  inject
          └───────────────┬─────────────────────────┘
@@ -126,36 +126,39 @@
 ║                                                                     ║
 ║   ┌────────────────────────────────────────────────────────────┐    ║
 ║   │                      UartManager                           │    ║
-║   │  ┌──────────────────┐          ┌──────────────────────┐   │    ║
-║   │  │   <<interface>>  │          │    <<interface>>      │   │    ║
-║   │  │  IPacketParser   │          │   IPacketPacker       │   │    ║
-║   │  │  feedByte()      │          │   pack()              │   │    ║
-║   │  │  reset()         │          │   onDone callback     │   │    ║
-║   │  └────────┬─────────┘          └──────────┬───────────┘   │    ║
-║   │           │ parsed frame                   │ packed frame  │    ║
-║   │           ▼                                ▼               │    ║
-║   │  ┌──────────────────┐          ┌──────────────────────┐   │    ║
-║   │  │     RX Queue     │          │      TX Queue         │   │    ║
-║   │  │ (circular buf)   │          │  (circular buf)       │   │    ║
-║   │  └────────┬─────────┘          └──────────┬───────────┘   │    ║
-║   │           │ RxTask polls                   │ TxTask polls  │    ║
-║   └───────────┼────────────────────────────────┼───────────────┘    ║
-║               │                                │                    ║
-║   ┌───────────┼────────────────────────────────┼───────────────┐    ║
-║   │           │    <<interface>> IUartDriver    │               │    ║
-║   │           │    registerRxCallback()         │               │    ║
-║   │           │    send()                       │               │    ║
-║   └───────────┼────────────────────────────────┼───────────────┘    ║
-╚═══════════════╬════════════════════════════════╬════════════════════╝
-                ║ ISR callback (RX byte)          ║ send(buf, len)
-╔═══════════════╩════════════════════════════════╩════════════════════╗
+║   │           ┌──────────────────────────────────┐             │    ║
+║   │           │   <<interface>> IProtocol        │             │    ║
+║   │           │   feedByte(byte)                 │             │    ║
+║   │           │   pack(cmd, data, len)           │             │    ║
+║   │           │   reset()                        │             │    ║
+║   │           │   setOnParseDoneCallback(cb)     │             │    ║
+║   │           │   setOnPackDoneCallback(cb)      │             │    ║
+║   │           └──────────┬──────────────┬────────┘             │    ║
+║   │                      │ parsed frame │ packed frame         │    ║
+║   │                      ▼              ▼                       │    ║
+║   │           ┌──────────────────┐  ┌──────────────────┐      │    ║
+║   │           │     RX Queue     │  │      TX Queue    │      │    ║
+║   │           │ (circular buf)   │  │  (circular buf)  │      │    ║
+║   │           └────────┬─────────┘  └──────┬───────────┘      │    ║
+║   │                    │ RxTask polls       │ TxTask polls    │    ║
+║   └────────────────────┼──────────────────┼──────────────────┘    ║
+║                        │                  │                       ║
+║   ┌────────────────────┼──────────────────┼──────────────────┐    ║
+║   │                    │ <<interface>>    │                  │    ║
+║   │                    │ IUartDriver      │                  │    ║
+║   │                    │ registerRxCallback()                │    ║
+║   │                    │ send()                              │    ║
+║   └────────────────────┼──────────────────┼──────────────────┘    ║
+╚════════════════════════╬══════════════════╬════════════════════════╝
+                         ║ ISR callback     ║ send(buf, len)
+╔════════════════════════╩══════════════════╩════════════════════════╗
 ║                   UART DRIVER LAYER (concrete impl)                 ║
 ║     STM32UartDriver │ ESP32UartDriver │ LinuxUartDriver │ MockDriver ║
-╚═══════════════════════════════════════════════════════════════╦══════╝
-                                                               ║ HW
-╔══════════════════════════════════════════════════════════════╩══════╗
+╚════════════════════════════════════════════════════════╦═════════════╝
+                                                         ║ HW
+╔═════════════════════════════════════════════════════════╩═════════════╗
 ║                          HARDWARE UART                              ║
-╚══════════════════════════════════════════════════════════════════════╝
+╚═══════════════════════════════════════════════════════════════════════╝
 ```
 
 ### 4.2 Dependency Injection
@@ -163,12 +166,14 @@
 ```
   Khởi tạo thời điểm runtime:
 
-  UartConfig cfg = {
-      .driver   = &stm32_uart1_driver,   // implement IUartDriver
-      .parser   = &custom_parser,        // implement IPacketParser
-      .packer   = &custom_packer,        // implement IPacketPacker
-      .rxBufSize = 256,
-      .txBufSize = 256,
+  UartManagerConfig_t cfg = {
+      .driver   = (IUartDriver_t *)&stm32_uart1_driver,  // implement IUartDriver
+      .protocol = (IProtocol_t *)&custom_protocol,      // implement IProtocol
+      .hwConfig = { .baudrate = 115200 },
+      .rxBuf    = rxBuffer,
+      .rxBufSize = sizeof(rxBuffer),
+      .txSlots  = txSlots,
+      .txSlotCount = sizeof(txSlots) / sizeof(txSlots[0]),
   };
 
   UartManager_Init(&manager, &cfg);
@@ -185,12 +190,12 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 **Vai trò:** Orchestrator trung tâm. Không chứa logic phần cứng hay protocol.
 
 **Trách nhiệm:**
-- Nhận inject `IUartDriver`, `IPacketParser`, `IPacketPacker` lúc init
+- Nhận inject `IUartDriver`, `IProtocol` lúc init
 - Đăng ký ISR callback với driver để nhận byte thô vào RxQueue
-- Chạy `RxTask`: poll byte từ RxQueue → nạp vào parser
+- Chạy `RxTask`: poll byte từ RxQueue → nạp vào protocol.feedByte()
 - Chạy `TxTask`: poll frame từ TxQueue → gọi driver.send()
-- Nhận callback `onParserDone` → forward frame lên Application
-- Nhận callback `onPackerDone` → push frame vào TxQueue
+- Nhận callback `onParseDone` → forward frame lên Application
+- Nhận callback `onPackDone` → push frame vào TxQueue
 
 ---
 
@@ -216,48 +221,37 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 
 ---
 
-### 5.3 IPacketParser *(interface)*
+### 5.3 IProtocol *(interface)*
 
-**Vai trò:** Strategy phân tích luồng byte thô thành frame có cấu trúc.
+**Vai trò:** Abstraction đầy đủ cho một protocol hoàn chỉnh, kết hợp parser và packer.
 
 | Method | Mô tả |
 |--------|-------|
-| `feedByte(byte)` | Nạp từng byte vào state machine |
-| `reset()` | Reset về trạng thái ban đầu |
-| `setOnDoneCallback(cb)` | Đăng ký callback khi parse xong một frame |
+| `feedByte(byte)` | Nạp từng byte vào parser state machine |
+| `reset()` | Reset parser về trạng thái ban đầu |
+| `pack(cmd, data, len)` | Đóng gói data thành frame wire-format |
+| `setOnParseDoneCallback(cb)` | Đăng ký callback khi parser hoàn chỉnh frame |
+| `setOnPackDoneCallback(cb)` | Đăng ký callback khi packer hoàn chỉnh frame |
 
 **Ràng buộc interface:**
-- State machine là **per-instance** — không dùng biến static
-- Gọi `onDoneCallback(frame*)` khi frame hợp lệ hoàn chỉnh
-- Tự gọi `reset()` sau mỗi lần thành công hoặc lỗi
+- **Parser part:** State machine là **per-instance** — không dùng biến static
+  - Gọi `onParseDone(frame*)` khi frame hợp lệ hoàn chỉnh
+  - Tự gọi `reset()` sau mỗi lần thành công hoặc lỗi
+- **Packer part:** Không block — thực hiện đồng bộ nhanh, gọi callback ngay trong `pack()`
+  - Frame buffer do packer cấp phát từ memory pool nội bộ hoặc static buffer
+  - Sau khi callback trả về, buffer được coi là released
 
 **Các implementation tiêu biểu:**
 
-| Class | Protocol |
-|-------|---------|
-| `CustomProtocolParser` | START(0xAC) + LEN + CMD + DATA + CRC16 + EOF(0xBB) |
-| `ModbusRtuParser` | Modbus RTU frame |
-| `NmeaParser` | NMEA 0183 ($....*xx\r\n) |
+| Class | Protocol | Mô tả |
+|-------|----------|-------|
+| `CustomProtocol` | Custom frame | START(0xAC) + LEN + CMD + DATA + CRC16 + EOF(0xBB) |
+| `ModbusRtuProtocol` | Modbus RTU | Modbus RTU frame format |
+| `NmeaProtocol` | NMEA 0183 | NMEA 0183 ($....*xx\r\n) |
 
 ---
 
-### 5.4 IPacketPacker *(interface)*
-
-**Vai trò:** Strategy đóng gói dữ liệu thành frame theo protocol tương ứng.
-
-| Method | Mô tả |
-|--------|-------|
-| `pack(cmd, data, len)` | Đóng gói frame, gọi callback khi xong |
-| `setOnDoneCallback(cb)` | Đăng ký callback nhận frame hoàn chỉnh |
-
-**Ràng buộc interface:**
-- Không block — thực hiện đồng bộ nhanh, gọi callback ngay trong `pack()`
-- Frame buffer do packer cấp phát từ memory pool nội bộ hoặc static buffer
-- Sau khi callback trả về, buffer được coi là released
-
----
-
-### 5.5 RxQueue
+### 5.4 RxQueue
 
 **Vai trò:** Hàng đợi vòng (circular buffer) decoupling ISR và task.
 
@@ -268,7 +262,7 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 
 ---
 
-### 5.6 TxQueue
+### 5.5 TxQueue
 
 **Vai trò:** Hàng đợi vòng lưu frame hoàn chỉnh chờ gửi.
 
@@ -303,47 +297,32 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 
                     ┌─────────────────────────────────────────────────┐
                     │              <<interface>>                      │
-                    │             IPacketParser                       │
+                    │              IProtocol                          │
                     ├─────────────────────────────────────────────────┤
                     │ + feedByte(b: uint8_t) : void                   │
                     │ + reset() : void                                │
-                    │ + setOnDoneCallback(cb: ParseDoneCb) : void     │
+                    │ + pack(cmd: uint8_t, data: uint8_t*,           │
+                    │         len: uint16_t) : void                   │
+                    │ + setOnParseDoneCallback(cb: ParseDoneCb) : void│
+                    │ + setOnPackDoneCallback(cb: PackDoneCb) : void  │
                     └────────────────────┬────────────────────────────┘
                                          △
                        ┌─────────────────┼──────────────────┐
                        │                 │                  │
               ┌────────┴──────────┐ ┌────┴──────────┐ ┌────┴────────────┐
-              │ CustomProtoParser │ │ ModbusRtuParser│ │   NmeaParser    │
+              │  CustomProtocol   │ │ModbusRtuProto │ │  NmeaProtocol   │
               ├───────────────────┤ ├───────────────┤ ├─────────────────┤
+              │ [Parser Part]     │ │[Parser Part]  │ │[Parser Part]    │
               │- state: FSMState  │ │- state        │ │- state          │
               │- buf: uint8_t[]   │ │- buf          │ │- buf            │
               │- expectedLen      │ │- byteCount    │ │- checksum       │
               │- bytesRead        │ └───────────────┘ └─────────────────┘
               │- crc16Calc        │
+              │                   │
+              │ [Packer Part]     │
+              │- frameBuf[MAX]    │
               ├───────────────────┤
               │- checkCRC16()     │
-              │- notifyDone()     │
-              └───────────────────┘
-
-
-                    ┌─────────────────────────────────────────────────┐
-                    │              <<interface>>                      │
-                    │             IPacketPacker                       │
-                    ├─────────────────────────────────────────────────┤
-                    │ + pack(cmd: uint8_t,                            │
-                    │        data: uint8_t*,                          │
-                    │        len: uint16_t) : void                    │
-                    │ + setOnDoneCallback(cb: PackDoneCb) : void      │
-                    └────────────────────┬────────────────────────────┘
-                                         △
-                       ┌─────────────────┼──────────────────┐
-                       │                 │                  │
-              ┌────────┴──────────┐ ┌────┴──────────┐ ┌────┴────────────┐
-              │ CustomProtoPacker │ │ ModbusRtuPacker│ │   NmeaPacker    │
-              ├───────────────────┤ ├───────────────┤ ├─────────────────┤
-              │- frameBuf[MAX]    │ │- frameBuf     │ │- frameBuf       │
-              ├───────────────────┤ └───────────────┘ └─────────────────┘
-              │- calcCRC16()      │
               │- buildFrame()     │
               └───────────────────┘
 
@@ -352,12 +331,9 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 │                              UartManager                                    │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ - driver    : IUartDriver*        // injected                               │
-│ - parser    : IPacketParser*      // injected                               │
-│ - packer    : IPacketPacker*      // injected                               │
+│ - protocol  : IProtocol*          // injected (parser + packer combined)   │
 │ - rxQueue   : CircularQueue<uint8_t>                                        │
 │ - txQueue   : CircularQueue<RawFrame>                                       │
-│ - rxTask    : TaskHandle_t                                                  │
-│ - txTask    : TaskHandle_t                                                  │
 │ - appRxHandler : FrameHandler_t   // registered by application              │
 │ - errorStats: UartErrorStats_t                                              │
 ├─────────────────────────────────────────────────────────────────────────────┤
@@ -368,8 +344,6 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 │ + getErrorStats() : UartErrorStats_t*                                      │
 │ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ [private] ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ │
 │ - onDriverRxByte(byte: uint8_t) : void    // ISR callback                  │
-│ - rxTaskFunc() : void                     // polling task                  │
-│ - txTaskFunc() : void                     // polling task                  │
 │ - onParserDone(frame: ParsedFrame*) : void                                  │
 │ - onPackerDone(raw: RawFrame*) : void                                       │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -377,14 +351,15 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 
         ┌───────────────────────────────────────┐
         │          <<struct>>                   │
-        │          UartManagerConfig            │
+        │       UartManagerConfig               │
         ├───────────────────────────────────────┤
         │ + driver    : IUartDriver*            │
-        │ + parser    : IPacketParser*          │
-        │ + packer    : IPacketPacker*          │
+        │ + protocol  : IProtocol*              │
         │ + hwConfig  : UartHwConfig            │  ← baudrate, parity, ...
-        │ + rxBufSize : uint16_t               │
-        │ + txBufSize : uint16_t               │
+        │ + rxBuf     : uint8_t*                │
+        │ + rxBufSize : uint16_t                │
+        │ + txSlots   : FrameSlot_t*            │
+        │ + txSlotCount : uint16_t              │
         └───────────────────────────────────────┘
 
         ┌───────────────────────────────────────┐
@@ -406,16 +381,16 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 
         ┌───────────────────────────────────────┐
         │          <<enum>>                     │
-        │          FSMState (CustomProto)        │
+        │      CustomParserState                 │
         ├───────────────────────────────────────┤
-        │  WAIT_START                           │
-        │  READ_LEN_HIGH                        │
-        │  READ_LEN_LOW                         │
-        │  READ_COMMAND                         │
-        │  READ_DATA                            │
-        │  READ_CRC_HIGH                        │
-        │  READ_CRC_LOW                         │
-        │  WAIT_EOF                             │
+        │  PARSER_STATE_WAIT_START              │
+        │  PARSER_STATE_READ_LEN_HIGH           │
+        │  PARSER_STATE_READ_LEN_LOW            │
+        │  PARSER_STATE_READ_COMMAND            │
+        │  PARSER_STATE_READ_DATA               │
+        │  PARSER_STATE_READ_CRC_HIGH           │
+        │  PARSER_STATE_READ_CRC_LOW            │
+        │  PARSER_STATE_WAIT_EOF                │
         └───────────────────────────────────────┘
 ```
 
@@ -435,11 +410,11 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
                  │ RxByteCb()  │    │  └──────────────┬───────────────────┘  │
                  └─────────────┘    │                 │ RxTask polls         │
                                     │  ┌──────────────▼───────────────────┐  │
-                                    │  │  IPacketParser.feedByte(byte)    │  │
+                                    │  │  IProtocol.feedByte(byte)        │  │
                                     │  │                                  │  │
-                                    │  │  [State Machine processes byte]  │  │
+                                    │  │  [Parser FSM processes byte]     │  │
                                     │  │                                  │  │
-                                    │  │  Frame complete → onParserDone() │  │
+                                    │  │  Frame complete → onParseDone()  │  │
                                     │  └──────────────────────────────────┘  │
                                     │                 │                       │
                                     └─────────────────┼───────────────────────┘
@@ -457,13 +432,13 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
  ┌─────────────────┐    ┌─────────────────────────────────────────┐    ┌─────────────┐
  │   Application   │    │               UartManager               │    │ IUartDriver │
  │                 │    │                                         │    │             │
- │ send(cmd,data)  │───▶│  IPacketPacker.pack(cmd, data, len)     │    │             │
+ │ send(cmd,data)  │───▶│  IProtocol.pack(cmd, data, len)         │    │             │
  │                 │    │                                         │    │             │
  │                 │    │  ┌──────────────────────────────────┐   │    │             │
  │                 │    │  │  Packer: build frame             │   │    │             │
  │                 │    │  │    START | LEN | CMD | DATA      │   │    │             │
  │                 │    │  │    | CRC16 | EOF                 │   │    │             │
- │                 │    │  │  onPackerDone(RawFrame*)         │   │    │             │
+ │                 │    │  │  onPackDone(RawFrame*)           │   │    │             │
  │                 │    │  └──────────────────────────────────┘   │    │             │
  │                 │    │                 │                        │    │             │
  │                 │    │  ┌─────────────▼────────────────────┐   │    │             │
@@ -485,39 +460,39 @@ UartManager không `#include` bất kỳ driver hay protocol cụ thể nào. To
 ## 8. Sequence Diagram – RX (Receive)
 
 ```
- UartHW    IUartDriver    UartManager       RxQueue     RxTask    IPacketParser    Application
-   │             │              │               │           │            │               │
-   │  byte irq   │              │               │           │            │               │
-   │────────────▶│              │               │           │            │               │
-   │             │ RxByteCb(b)  │               │           │            │               │
-   │             │─────────────▶│               │           │            │               │
-   │             │              │ push(b)        │           │            │               │
-   │             │              │  [ISR-safe]   │           │            │               │
-   │             │              │──────────────▶│           │            │               │
-   │             │              │               │           │            │               │
-   │     [Interrupt returns — ISR done]         │           │            │               │
-   │             │              │               │           │            │               │
-   │             │              │               │  poll()   │            │               │
-   │             │              │               │◀──────────│            │               │
-   │             │              │               │  byte b   │            │               │
-   │             │              │               │──────────▶│            │               │
-   │             │              │               │           │ feedByte(b)│               │
-   │             │              │               │           │───────────▶│               │
-   │             │              │               │           │            │ [update FSM]  │
-   │             │              │               │           │            │               │
-   │  [Repeat for each subsequent byte]         │           │            │               │
-   │             │              │               │           │            │               │
-   │             │              │               │           │            │ [Frame OK:    │
-   │             │              │               │           │            │  START,LEN,   │
-   │             │              │               │           │            │  CMD,DATA,    │
-   │             │              │               │           │            │  CRC✓,EOF]   │
-   │             │              │               │           │            │               │
-   │             │              │◀──────────────────────────────────────│               │
-   │             │              │  onParserDone(ParsedFrame*)            │               │
-   │             │              │                                        │               │
-   │             │              │────────────────────────────────────────────────────────▶
-   │             │              │                              appRxHandler(ParsedFrame*) │
-   │             │              │                                        │               │
+ UartHW    IUartDriver    UartManager       RxQueue     RxTask    IProtocol    Application
+   │             │              │               │           │         │             │
+   │  byte irq   │              │               │           │         │             │
+   │────────────▶│              │               │           │         │             │
+   │             │ RxByteCb(b)  │               │           │         │             │
+   │             │─────────────▶│               │           │         │             │
+   │             │              │ push(b)        │           │         │             │
+   │             │              │  [ISR-safe]   │           │         │             │
+   │             │              │──────────────▶│           │         │             │
+   │             │              │               │           │         │             │
+   │     [Interrupt returns — ISR done]         │           │         │             │
+   │             │              │               │           │         │             │
+   │             │              │               │  poll()   │         │             │
+   │             │              │               │◀──────────│         │             │
+   │             │              │               │  byte b   │         │             │
+   │             │              │               │──────────▶│         │             │
+   │             │              │               │           │feedByte(b)           │
+   │             │              │               │           │────────▶│            │
+   │             │              │               │           │         │[Parser FSM]│
+   │             │              │               │           │         │            │
+   │  [Repeat for each subsequent byte]         │           │         │            │
+   │             │              │               │           │         │            │
+   │             │              │               │           │         │[Frame OK:  │
+   │             │              │               │           │         │ START,LEN, │
+   │             │              │               │           │         │ CMD,DATA,  │
+   │             │              │               │           │         │ CRC✓,EOF]  │
+   │             │              │               │           │         │            │
+   │             │              │◀─────────────────────────────────────│            │
+   │             │              │  onParseDone(ParsedFrame*)           │            │
+   │             │              │                                      │            │
+   │             │              │──────────────────────────────────────────────────▶
+   │             │              │                        appRxHandler(ParsedFrame*) │
+   │             │              │                                      │            │
 ```
 
 ---
